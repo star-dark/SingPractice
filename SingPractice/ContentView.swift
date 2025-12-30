@@ -5,7 +5,8 @@ import AudioKitEX
 import AudioKitUI
 import AudioToolbox
 import SoundpipeAudioKit
-
+import Combine
+import Foundation
 struct TunerData {
     var pitch: Float = 0.0
     var amplitude: Float = 0.0
@@ -20,10 +21,177 @@ struct PitchPoint {
     let opacity: Double
 }
 
+class NoteView: UIView {
+    var viewModel: MyMIDITrackViewModel?
+    var cancellable = Set<AnyCancellable>()
+
+    func addViewModel( _ withModel: MyMIDITrackViewModel) {
+        self.viewModel = withModel
+        self.viewModel?.$trackPosition
+            .sink(receiveValue: { [unowned self] pixelValue in
+                self.frame.origin.x = pixelValue
+            }).store(in: &cancellable)
+    }
+}
+
+struct NotesModel: ViewRepresentable {
+    @Binding var fileURL: URL?
+    var viewModel: MyMIDITrackViewModel
+    let trackNumber: Int
+    let trackHeight: CGFloat
+    let noteZoom: CGFloat = 50_000.0
+    func makeUIView(context: Context) -> some UIView {
+        if let fileURL = fileURL {
+            let noteMap = MIDIFileTrackNoteMap(midiFile: MIDIFile(url: fileURL), trackNumber: trackNumber)
+            let length = CGFloat(noteMap.endOfTrack) * noteZoom
+            let view = NoteView(frame: CGRect(x: 0, y: 0, width: length, height: trackHeight))
+            view.addViewModel(viewModel)
+            populateViewNotes(view, context: context, noteMap: noteMap)
+            return view
+        } else {
+            let view = NoteView()
+            view.addViewModel(viewModel)
+            return view
+        }
+    }
+
+    func updateUIView(_ uiView: UIViewType, context: Context) {
+        if let fileURL = fileURL {
+            let noteMap = MIDIFileTrackNoteMap(midiFile: MIDIFile(url: fileURL), trackNumber: trackNumber)
+            let length = CGFloat(noteMap.endOfTrack) * noteZoom
+            uiView.frame.size.width = length
+            uiView.frame.size.height = trackHeight
+            uiView.frame.origin.y = 0
+            uiView.frame.origin.x = 0
+            populateViewNotes(uiView, context: context, noteMap: noteMap)
+        } else {
+            if uiView.subviews.count > 0 {
+                uiView.subviews.forEach({ $0.removeFromSuperview()})
+            }
+            uiView.frame.size.width = 0
+            uiView.frame.size.height = 0
+            uiView.frame.origin.y = 0
+            uiView.frame.origin.x = 0
+            viewModel.trackPosition = 0
+        }
+    }
+    
+
+    func populateViewNotes(_ uiView: UIView, context: Context, noteMap: MIDIFileTrackNoteMap) {
+        let noteList = noteMap.noteList
+        let low = noteMap.loNote
+        let range = noteMap.noteRange
+        let noteh = trackHeight / CGFloat(range)
+        let maxh = trackHeight - noteh
+        for note in noteList {
+            let noteNumber = note.noteNumber - low
+            let noteStart = note.noteStartTime
+            let noteDuration = note.noteDuration
+            let noteLength = CGFloat(noteDuration) * noteZoom
+            let notePosition = CGFloat(noteStart) * noteZoom
+            let noteLevel = (maxh - (CGFloat(noteNumber) * noteh))
+            let singleNoteRect = CGRect(x: notePosition, y: noteLevel, width: noteLength, height: noteh)
+            let singleNoteView = UIView(frame: singleNoteRect)
+            singleNoteView.backgroundColor = UIColor.secondarySystemBackground
+            singleNoteView.layer.cornerRadius = noteh * 0.5
+            singleNoteView.clipsToBounds = true
+            uiView.addSubview(singleNoteView)
+        }
+    }
+}
+
+public class MyMIDITrackViewModel: ObservableObject {
+    @Published var trackPosition: CGFloat = 0.0
+    let engine = AudioEngine()
+    var lastTempo: Double = 0.0
+    var sequencer: AppleSequencer = AppleSequencer()
+    var sampler: MIDISampler = MIDISampler()
+    var trackTimer: Timer = Timer()
+    public init() {
+        engine.output = Reverb(sampler, dryWetMix: 0.2)
+    }
+
+    public func startEngine() {
+        do {
+            try engine.start()
+        } catch {
+        }
+    }
+    public func stopEngine() {
+        engine.stop()
+    }
+
+    public func play() {
+        let base: Double = (20 + (8.0 / 10.0) + (1.0 / 30.0))
+        let inverse: Double = 1.0 / base
+        let multiplier: Double = inverse * 60 * (10_000 / Double(50_000.0))
+        sequencer.play()
+        trackTimer = Timer.scheduledTimer(timeInterval: multiplier * (1/lastTempo),
+                                          target: self, selector: #selector(self.update),
+                                          userInfo: nil, repeats: true)
+        RunLoop.main.add(trackTimer, forMode: .common)
+    }
+
+    public func stop() {
+        sequencer.stop()
+        trackTimer.invalidate()
+    }
+
+    @objc func update() {
+        if lastTempo != sequencer.tempo && sequencer.allTempoEvents.count > 1 {
+            lastTempo = sequencer.tempo
+            trackTimer.invalidate()
+            play()
+        }
+        trackPosition -= 1
+    }
+
+    public func loadSequencerFile(fileURL: URL) {
+        sequencer.loadMIDIFile(fromURL: fileURL)
+        if sequencer.allTempoEvents.isNotEmpty {
+            lastTempo = sequencer.allTempoEvents[0].1
+        } else {
+            lastTempo = sequencer.tempo
+        }
+        sequencer.setGlobalMIDIOutput(sampler.midiIn)
+        do {
+            try sampler.loadSoundFont("UprightPianoKW-20190703", preset: 0, bank: 0)
+        } catch {
+        }
+    }
+}
+
+public struct MyMIDITrackView: View {
+    @EnvironmentObject var viewModel: MyMIDITrackViewModel
+    @Binding var fileURL: URL?
+    var trackNumber: Int
+    let trackWidth: CGFloat
+    let trackHeight: CGFloat
+
+    public init(fileURL: Binding<URL?>,
+                trackNumber: Int,
+                trackWidth: CGFloat,
+                trackHeight: CGFloat
+    ) {
+        _fileURL = fileURL
+        self.trackNumber = trackNumber
+        self.trackWidth = trackWidth
+        self.trackHeight = trackHeight
+    }
+
+    public var body: some View {
+        ZStack {
+            NotesModel(fileURL: $fileURL, viewModel: viewModel, trackNumber: trackNumber, trackHeight: trackHeight)
+        }
+        .frame(width: trackWidth, height: trackHeight, alignment: .center)
+    }
+}
+
 class AudioRecorderManager: ObservableObject, HasAudioEngine {
     @Published var data = TunerData()
     @Published var pitchHistory: [PitchPoint] = []
     @Published var isPlaying = false
+    @StateObject var viewModel = MIDITrackViewModel()
     
     let engine = AudioEngine()
     let initialDevice: Device
@@ -60,7 +228,6 @@ class AudioRecorderManager: ObservableObject, HasAudioEngine {
                 mode: .default,
                 options: [
                     .defaultToSpeaker,
-                    .allowBluetooth,
                     .mixWithOthers
                 ]
             )
@@ -83,7 +250,13 @@ class AudioRecorderManager: ObservableObject, HasAudioEngine {
         
         // 노래 파일 로드 시도
         setupAudioPlayer()
-        
+        // midi 파일 로드
+        guard let midiurl = URL(string:"https://pub-cac2af06737f4edeb63de2e621719226.r2.dev/...%EC%82%AC%EB%9E%91%ED%96%88%EC%9E%96%EC%95%84...%20-%20%EB%A6%B0") else { fatalError("MIDIFile 생성 실패") }
+        let midifile = MIDIFile(url: midiurl)
+        let notemap = MIDIFileTrackNoteMap(midiFile: midifile, trackNumber: 0)
+        print("총 노트 개수: \(notemap.noteList.count)")
+        print("음역대: \(notemap.noteRange) 반음")
+        print("트랙 길이: \(notemap.endOfTrack)초")
         // PitchTap 설정
         tracker = PitchTap(mic) { pitch, amp in
             DispatchQueue.main.async {
@@ -99,7 +272,6 @@ class AudioRecorderManager: ObservableObject, HasAudioEngine {
             self.autoStartPlayback()
         }
     }
-    
     private func autoStartPlayback() {
         guard let player = player else {
             print("❌ 플레이어가 초기화되지 않았습니다")
@@ -146,7 +318,7 @@ class AudioRecorderManager: ObservableObject, HasAudioEngine {
     }
     
     private func setupAudioPlayer() {
-        guard let songURL = Bundle.main.url(forResource: "vocals", withExtension: "wav") else {
+        guard let songURL = Bundle.main.url(forResource: "사랑했잖아...-린", withExtension: "wav") else {
             print("❌ vocals.wav 파일을 찾을 수 없습니다")
             print("📁 Bundle 경로: \(Bundle.main.bundlePath)")
             engine.output = silence
@@ -310,9 +482,12 @@ class AudioRecorderManager: ObservableObject, HasAudioEngine {
 
 struct PitchVisualizerView: View {
     @StateObject var conductor = AudioRecorderManager()
+    @StateObject var midiTrackViewModel = MyMIDITrackViewModel()
     @State private var spherePosition: CGFloat = 0.5
     @State private var animationOffset: CGFloat = 0
+    @State var isPlaying = false
     
+    @State private var midiurl = URL(string:"https://pub-cac2af06737f4edeb63de2e621719226.r2.dev/...%EC%82%AC%EB%9E%91%ED%96%88%EC%9E%96%EC%95%84...%20-%20%EB%A6%B0")
     var body: some View {
         GeometryReader { geometry in
             ZStack {
@@ -330,15 +505,15 @@ struct PitchVisualizerView: View {
                         .padding()
                     
                     Spacer()
-                    
+                        
                     // 재생 컨트롤
                     PlaybackControls(conductor: conductor)
                         .padding()
                 }
                 
                 // 궤적 그리기
-                TrailView(pitchHistory: conductor.pitchHistory, geometry: geometry)
-                
+                TrailView(pitchHistory: conductor.pitchHistory, geometry: geometry).allowsHitTesting(false)
+                MyMIDITrackView(fileURL: $midiurl, trackNumber: 0,trackWidth: geometry.size.width, trackHeight: geometry.size.height)
                 // 움직이는 구체
                 Circle()
                     .fill(
@@ -359,6 +534,7 @@ struct PitchVisualizerView: View {
                         .easeInOut(duration: 0.1),
                         value: spherePosition
                     )
+                    .allowsHitTesting(false)
             }
         }
         .onReceive(conductor.$data) { data in
@@ -367,10 +543,26 @@ struct PitchVisualizerView: View {
         .onAppear {
             conductor.start()
             startFloatingAnimation()
+//            midiTrackViewModel.startEngine()
+            if let midiurl = URL(string:"https://pub-cac2af06737f4edeb63de2e621719226.r2.dev/...%EC%82%AC%EB%9E%91%ED%96%88%EC%9E%96%EC%95%84...%20-%20%EB%A6%B0"){
+                midiTrackViewModel.loadSequencerFile(fileURL: midiurl)
+                midiTrackViewModel.play()
+            }
         }
         .onDisappear {
             conductor.stop()
         }
+        .onTapGesture {
+            isPlaying.toggle()
+        }
+        .onChange(of: isPlaying, perform: { newValue in
+            if newValue == true {
+                midiTrackViewModel.play()
+            } else {
+                midiTrackViewModel.stop()
+            }
+        })
+        .environmentObject(midiTrackViewModel)
     }
     
     private func updateSpherePosition(data: TunerData) {
