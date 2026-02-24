@@ -35,7 +35,7 @@ class AudioRecorderManager: ObservableObject, HasAudioEngine {
     private var updateTimer: Timer?
     private var cancellables = Set<AnyCancellable>()
 
-    init() {
+    init(audioURL: URL) {
         #if os(iOS)
         do {
             let session = AVAudioSession.sharedInstance()
@@ -61,7 +61,7 @@ class AudioRecorderManager: ObservableObject, HasAudioEngine {
         tappableNodeC = Fader(tappableNodeB)
         silence = Fader(tappableNodeC, gain: 0)
 
-        setupAudioPlayer()
+        setupAudioPlayer(url: audioURL)
 
         tracker = PitchTap(mic) { pitch, amp in
             DispatchQueue.main.async {
@@ -101,15 +101,9 @@ class AudioRecorderManager: ObservableObject, HasAudioEngine {
         }
     }
 
-    private func setupAudioPlayer() {
-        guard let songURL = Bundle.main.url(forResource: "사랑했잖아...-린", withExtension: "wav") else {
-            print("❌ wav 파일을 찾을 수 없습니다")
-            engine.output = silence
-            return
-        }
-
+    private func setupAudioPlayer(url: URL) {
         do {
-            let audioFile = try AVAudioFile(forReading: songURL)
+            let audioFile = try AVAudioFile(forReading: url)
             player = AudioPlayer(file: audioFile)
             player?.volume = 1.0
             player?.isLooping = false
@@ -135,6 +129,7 @@ class AudioRecorderManager: ObservableObject, HasAudioEngine {
         } catch {
             print("⚠️ AudioKit Player 실패: \(error)")
             engine.output = silence
+            try? engine.start()
         }
     }
 

@@ -1,12 +1,23 @@
 import SwiftUI
 
 struct PitchVisualizerView: View {
-    @StateObject var conductor = AudioRecorderManager()
-    @StateObject var midiTrackViewModel = MyMIDITrackViewModel()
+    let song: Song
+
+    @StateObject private var conductor: AudioRecorderManager
+    @StateObject private var midiTrackViewModel = MyMIDITrackViewModel()
     @State private var spherePosition: CGFloat = 0.5
     @State private var animationOffset: CGFloat = 0
     @State var isPlaying = false
-    @State private var midiurl = URL(string: "https://pub-cac2af06737f4edeb63de2e621719226.r2.dev/...%EC%82%AC%EB%9E%91%ED%96%88%EC%9E%96%EC%95%84...%20-%20%EB%A6%B0")
+    @State private var resolvedMidiURL: URL?
+
+    private let midiURL: URL
+
+    init(song: Song, audioURL: URL, midiURL: URL) {
+        self.song = song
+        self.midiURL = midiURL
+        _conductor = StateObject(wrappedValue: AudioRecorderManager(audioURL: audioURL))
+        _resolvedMidiURL = State(initialValue: midiURL)
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -21,7 +32,7 @@ struct PitchVisualizerView: View {
 
                 VStack {
                     MyMIDITrackView(
-                        fileURL: $midiurl,
+                        fileURL: $resolvedMidiURL,
                         trackNumber: 0,
                         trackWidth: geometry.size.width,
                         trackHeight: geometry.size.height * 0.5
@@ -59,16 +70,16 @@ struct PitchVisualizerView: View {
                     .allowsHitTesting(false)
             }
         }
+        .navigationTitle(song.title)
+        .navigationBarTitleDisplayMode(.inline)
         .onReceive(conductor.$data) { data in
             updateSpherePosition(data: data)
         }
         .onAppear {
             conductor.start()
             startFloatingAnimation()
-            if let midiurl = URL(string: "https://pub-cac2af06737f4edeb63de2e621719226.r2.dev/...%EC%82%AC%EB%9E%91%ED%96%88%EC%9E%96%EC%95%84...%20-%20%EB%A6%B0") {
-                midiTrackViewModel.loadSequencerFile(fileURL: midiurl)
-                midiTrackViewModel.play()
-            }
+            midiTrackViewModel.loadSequencerFile(fileURL: midiURL)
+            midiTrackViewModel.play()
         }
         .onDisappear {
             conductor.stop()
